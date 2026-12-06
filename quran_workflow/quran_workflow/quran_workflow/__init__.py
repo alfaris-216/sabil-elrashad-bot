@@ -1,1 +1,0 @@
-# SabilElrashad bot package
