@@ -95,6 +95,31 @@ def strip_ayah_number(text):
     return re.sub(r'[\u0660-\u0669\u06f0-\u06f9]+\s*$', '', text).strip()
 
 
+BACKGROUND_DIR = Path(__file__).resolve().parent / 'assets' / 'backgrounds'
+
+
+def pick_background(ref=''):
+    """خلفية الفيديو: صور المستخدم في assets/backgrounds، وإلا تدرّج غامق مؤقت.
+
+    الاختيار ثابت لكل آية (نفس الآية تاخد نفس الصورة كل مرة).
+    """
+    if BACKGROUND_DIR.is_dir():
+        images = sorted(q for q in BACKGROUND_DIR.iterdir()
+                        if q.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp'))
+        if images:
+            seed = sum(ord(c) for c in str(ref))
+            return str(images[seed % len(images)])
+    out = Path(tempfile.gettempdir()) / 'verse_placeholder_bg.png'
+    if not out.exists():
+        image = Image.new('RGB', (W, H))
+        brush = ImageDraw.Draw(image)
+        for y in range(H):
+            ratio = y / (H - 1)
+            brush.line([(0, y), (W, y)], fill=(int(8 + 14 * ratio), int(18 + 26 * ratio), int(34 + 34 * ratio)))
+        image.save(out)
+    return str(out)
+
+
 def build_frame(background, verse_text, caption, output):
     """إطار ثابت 1080x1920: خلفية + تعتيم + نص الآية + سطر السورة."""
     frame = _scrim(_cover(background))
