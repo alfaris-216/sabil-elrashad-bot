@@ -304,8 +304,9 @@ def verse_media(x, stem):
     frame_path = stem.with_name(stem.stem + '-frame.png')
     audio_path = stem.with_name(stem.stem + '-audio.mp3')
     try:
+        glossary = x.get('explanation') if x.get('glossary_caption') else None
         verse_video.verse_audio(ref, audio_path)
-        meta = verse_video.build_video(verse_video.pick_background(ref), x.get('main_text', ''), caption, audio_path, video_path, frame_path)
+        meta = verse_video.build_video(verse_video.pick_background(ref), x.get('main_text', ''), caption, audio_path, video_path, frame_path, glossary=glossary)
         log('video ready:', ref, meta.get('duration'), meta.get('size'))
     finally:
         cleanup_file(audio_path)
@@ -332,17 +333,21 @@ def send_preview(x):
             log('render error:', repr(exc))
             send('تعذر رسم الكادر: ' + str(exc)[:300], cancel('upload'))
             return
-        markup = {'inline_keyboard': [[{'text': '✅ اعتماد وحفظ', 'callback_data': 'upload_save'}, {'text': '✏️ تعديل', 'callback_data': 'upload_edit'}]] + inline_footer('upload')}
+        markup = {'inline_keyboard': [[{'text': '✅ اعتماد ونشر', 'callback_data': 'upload_save'}, {'text': '✏️ تعديل', 'callback_data': 'upload_edit'}, {'text': '⏭️ تخطي', 'callback_data': 'upload_skip'}]] + inline_footer('upload')}
+        caption = 'معاينة الكادر الذي سيُنشر. راجع النص كاملًا قبل الحفظ.'
+        if video:
+            caption = 'معاينة الفيديو الذي سيُنشر. راجع النص والتلاوة قبل الحفظ.'
+        if len(paths) > 1:
+            caption = f'معاينة {len(paths)} كروت تُسحب بالترتيب. راجع النص كاملًا قبل الحفظ.'
+        if x.get('glossary_caption'):
+            caption = f"{x['glossary_caption']}\n\n{caption}"
         if video:
             try:
-                send_video(video, 'معاينة الفيديو الذي سيُنشر. راجع النص والتلاوة قبل الحفظ.', markup)
+                send_video(video, caption, markup)
             except Exception as exc:
                 log('send video error:', repr(exc))
                 send('تعذر إرسال الفيديو: ' + str(exc)[:300] + '\n\nالنص:\n' + summary(x), markup)
             return
-        caption = 'معاينة الكادر الذي سيُنشر. راجع النص كاملًا قبل الحفظ.'
-        if len(paths) > 1:
-            caption = f'معاينة {len(paths)} كروت تُسحب بالترتيب. راجع النص كاملًا قبل الحفظ.'
         for index, path in enumerate(paths):
             last = index == len(paths) - 1
             try:
@@ -354,6 +359,32 @@ def send_preview(x):
     finally:
         for path in paths + ([video] if video else []):
             cleanup_file(path)
+
+
+def publish_item_now(x, mode='shareNow', due_at=None):
+    """ينشر العنصر على القنوات ويرجّع رسالة الحالة. بيستخدمه زر الاعتماد والنشر والنشر اليدوي."""
+    output = ROOT / f'card_{x.get("record_id", int(time.time()))}.png'
+    paths, video = [], None
+    try:
+        paths, video = media_for(x, output)
+        post_item = dict(x)
+        post_item['post_text'] = post_text(x)
+        _, _, results, errors = publish_media_item(post_item, paths, mode=mode, due_at=due_at, video_path=video)
+        if mode == 'customScheduled' and errors and not results:
+            log('customScheduled failed, retrying addToQueue:', errors)
+            _, _, results, errors = publish_media_item(x, paths, mode='addToQueue', video_path=video)
+            send('ملاحظة: Buffer رفض الموعد المحدد، فاتحط في أول مكان فاضي في الطابور.', home())
+        ok = [r['service'] for r in results if r.get('post')]
+        if ok:
+            update_status(x, 'تم النشر' if mode == 'shareNow' else 'مجدول')
+        message = ('✅ تم الاعتماد والنشر: ' if mode == 'shareNow' else '⏰ تمت الجدولة: ') + (', '.join(ok) or 'لا شيء')
+        if errors:
+            message += '\n\n⚠️ فشل: ' + ', '.join(f"{e['service']} ({e['error'][:120]})" for e in errors)
+        return message
+    finally:
+        for path in paths + ([video] if video else []):
+            cleanup_file(path)
+        cleanup_file(str(output).rsplit('.', 1)[0] + '_short.mp4')
 
 
 def database_menu():
@@ -609,10 +640,23 @@ def process_callback(u):
             save_item(x)
         except Exception as exc:
             log('airtable save error:', repr(exc))
-            send('❌ لم يتم الحفظ في Airtable: ' + str(exc)[:300] + '\n\nالمحتوى لسه في الانتظار، جرّب «✅ اعتماد وحفظ» تاني.', {'inline_keyboard': [[{'text': '✅ اعتماد وحفظ', 'callback_data': 'upload_save'}, {'text': '❌ إلغاء', 'callback_data': 'cancel'}]]})
+            send('❌ لم يتم الحفظ في Airtable: ' + str(exc)[:300] + '\n\nالمحتوى لسه في الانتظار، جرّب «✅ اعتماد ونشر» تاني.', {'inline_keyboard': [[{'text': '✅ اعتماد ونشر', 'callback_data': 'upload_save'}, {'text': '❌ إلغاء', 'callback_data': 'cancel'}]]})
             return
         save_state({})
-        send('✅ تم اعتماد المحتوى وحفظه في Airtable. سيظهر الآن داخل «📤 نشر محتوى».', home())
+        try:
+            message = publish_item_now(x)
+        except Exception as exc:
+            log('publish after approve error:', repr(exc))
+            message = ('✅ اتحفظ في Airtable، لكن النشر مارجعش تأكيد: ' + str(exc)[:300]
+                       + '\n\nتقدر تنشره من «📤 نشر محتوى».')
+        send(message, home())
+        return
+    if a == 'upload_skip':
+        pending = state().get('pending') or {}
+        kind = pending.get('kind') if pending.get('kind') in ('quran', 'hadith', 'qa') else 'quran'
+        save_state({})
+        send('⏭️ تم التخطي، بجيب اللي بعده (' + kind_name(kind) + ').', home())
+        auto_generate_for(kind)
         return
     if a == 'upload_edit':
         pending = state().get('pending') or {}
@@ -630,36 +674,17 @@ def process_callback(u):
         return
     if a in ('publish_now', 'publish_next'):
         x = state().get('pending') or {}
-        output = ROOT / f'card_{x.get("record_id", int(time.time()))}.png'
         mode = 'shareNow' if a == 'publish_now' else 'customScheduled'
         due_at = None
         if a == 'publish_next' and x.get('scheduled_date') and x.get('publish_time'):
             due_at = f'{str(x.get("scheduled_date"))[:10]}T{x.get("publish_time")}:00'
-        paths, video = [], None
         try:
-            paths, video = media_for(x, output)
-            post_item = dict(x)
-            post_item['post_text'] = post_text(x)
-            _, _, results, errors = publish_media_item(post_item, paths, mode=mode, due_at=due_at, video_path=video)
-            if mode == 'customScheduled' and errors and not results:
-                log('customScheduled failed, retrying addToQueue:', errors)
-                _, _, results, errors = publish_media_item(x, paths, mode='addToQueue', video_path=video)
-                send('ملاحظة: Buffer رفض الموعد المحدد، فاتحط في أول مكان فاضي في الطابور.', home())
-            ok = [r['service'] for r in results if r.get('post')]
-            if ok:
-                update_status(x, 'تم النشر' if a == 'publish_now' else 'مجدول')
+            message = publish_item_now(x, mode=mode, due_at=due_at)
             save_state({})
-            message = ('✅ تم النشر فعليًا: ' if a == 'publish_now' else '⏰ تمت الجدولة: ') + (', '.join(ok) or 'لا شيء')
-            if errors:
-                message += '\n\n⚠️ فشل: ' + ', '.join(f"{e['service']} ({e['error'][:120]})" for e in errors)
             send(message, home())
         except Exception as e:
             log('publish error', repr(e))
             send('❌ لم يتم النشر؛ Buffer لم يؤكد العملية:\n' + str(e)[:400], home())
-        finally:
-            for path in paths + ([video] if video else []):
-                cleanup_file(path)
-            cleanup_file(str(output).rsplit('.', 1)[0] + '_short.mp4')
         return
 
 
