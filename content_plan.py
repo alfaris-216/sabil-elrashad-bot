@@ -12,6 +12,8 @@ HADITH_SERIES: متن الحديث والتخريج، بترتيب رقم الح
 
 import re
 
+from quran_workflow import glossary
+
 QURAN_INDEX = [
     ('الفاتحة', 7),
     ('البقرة', 286),
@@ -402,6 +404,13 @@ def next_quran(items=None, fmt='card'):
         try:
             item = quran_item(int(surah), int(ayah))
             item['format'] = entry.get('format', fmt)
+            if item['format'] == 'video' and glossary.has(entry['ref']):
+                name = chapter_name(int(surah))
+                line = glossary.source_line(entry['ref'])
+                item['explanation'] = glossary.card_text(entry['ref'])
+                item['source'] = (f'{line}، سورة {name}، الآية {ar(int(ayah))}' if name
+                                  else f'{line}، الآية {ar(int(ayah))}')
+                item['glossary_caption'] = glossary.caption_text(entry['ref'])
             return item
         except Exception as exc:   # الخدمة وقعت: نحاول تاني
             last_error = exc
