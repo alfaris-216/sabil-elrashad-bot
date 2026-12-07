@@ -3,6 +3,7 @@ import json
 import mimetypes
 import os
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -73,11 +74,55 @@ def _upload_imgbb(path):
     return url
 
 
-UPLOADERS = {'cloudinary': _upload_cloudinary, 'imgbb': _upload_imgbb}
+
+REPO = (os.environ.get('GITHUB_REPOSITORY') or 'alfaris-216/sabil-elrashad-bot').strip()
+RAW_BASE = f'https://raw.githubusercontent.com/{REPO}/main/cards'
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CARDS_DIR = REPO_ROOT / 'cards'
+
+
+def _upload_repo(path):
+    """ينشر الملف في مجلد cards/ جوه المستودع العام ويرجّع رابط raw مباشر.
+
+    مفيش حساب ولا هوست خارجي: المستودع عام، وBuffer بيقرأ من raw.githubusercontent.com.
+    اسم الملف بيفضل ثابت لنفس الكارت، فمفيش روابط قديمة.
+    """
+    src = Path(path)
+    name = src.name
+    cards = CARDS_DIR
+    cards.mkdir(parents=True, exist_ok=True)
+    dest = cards / name
+    data = src.read_bytes()
+    if not (dest.exists() and dest.read_bytes() == data):
+        dest.write_bytes(data)
+        env = dict(os.environ)
+        env.setdefault('GIT_AUTHOR_NAME', 'sabil-bot')
+        env.setdefault('GIT_AUTHOR_EMAIL', 'sabil-bot@users.noreply.github.com')
+        env.setdefault('GIT_COMMITTER_NAME', env['GIT_AUTHOR_NAME'])
+        env.setdefault('GIT_COMMITTER_EMAIL', env['GIT_AUTHOR_EMAIL'])
+        rel = str(dest.relative_to(REPO_ROOT))
+        for cmd in (['git', 'add', rel], ['git', 'commit', '-m', f'card: {name}']):
+            r = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, env=env)
+            if r.returncode != 0 and 'nothing to commit' not in (r.stdout + r.stderr):
+                raise RuntimeError(f'{" ".join(cmd)}: {(r.stderr or r.stdout)[:300]}')
+        for attempt in range(3):
+            r = subprocess.run(['git', 'push', 'origin', 'HEAD:main'], cwd=str(REPO_ROOT), capture_output=True, text=True, env=env)
+            if r.returncode == 0:
+                break
+            if attempt == 2:
+                raise RuntimeError(f'git push: {(r.stderr or r.stdout)[:300]}')
+            time.sleep(3)
+    return f'{RAW_BASE}/{name}'
+
+
+UPLOADERS = {'cloudinary': _upload_cloudinary, 'imgbb': _upload_imgbb, 'repo': _upload_repo}
 
 
 def upload_public(path):
-    preferred = (os.environ.get('UPLOAD_PROVIDER') or 'cloudinary').strip().lower()
+    preferred = (os.environ.get('UPLOAD_PROVIDER') or '').strip().lower()
+    if not preferred:
+        # من غير حساب Cloudinary، بننشر في cards/ جوه المستودع العام (مفيش حساب ولا هوست خارجي)
+        preferred = 'cloudinary' if (os.environ.get('CLOUDINARY_CLOUD_NAME') or '').strip() else 'repo'
     order = [preferred] + [name for name in UPLOADERS if name != preferred]
     errors = []
     for name in order:
