@@ -498,7 +498,8 @@ def qa_set(avoid=None, model=None):
 def generate(kind, items=None, avoid=None, model=None):
     """محتوى جديد جاهز للمعاينة: قرآن وحديث من المصدر المرتّب، والفتوى طقم."""
     if kind == 'quran':
-        return next_quran(items, fmt='card')
+        # الترتيب في القائمة هو الترتيب؛ الفورمات بتاع الآية هو اللي يحدد كارت ولا فيديو.
+        return next_quran(items, fmt=None)
     if kind == 'hadith':
         item = next_hadith(items)
         item['explanation'] = hadith_explanation(item.get('main_text'), model=model)
