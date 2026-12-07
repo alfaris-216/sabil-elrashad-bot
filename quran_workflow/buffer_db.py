@@ -221,18 +221,19 @@ def publish_image_item(item, image_path, services, mode='addToQueue'):
     return image_url, results
 
 
-def publish_media_item(item, image_path, mode='addToQueue', due_at=None):
+def publish_media_item(item, image_path, mode='addToQueue', due_at=None, video_path=None):
     """ينشر على الأربع قنوات. لو قناة فشلت الباقي يكمل، والأخطاء ترجع مع النتيجة.
 
     image_path: مسار واحد، أو قائمة مسارات (الفتوى: سؤال ثم جواب) فتبقى منشورًا واحدًا
-    بعدة صور تُسحب. الفيديو (ريلز/تيك توك/شورتس) بيتعمل من الكارت الأول.
+    بعدة صور تُسحب. الفيديو (ريلز/تيك توك/شورتس) بيتعمل من الكارت الأول، إلا لو
+    اتسلّم فيديو جاهز في video_path (آية بتلاوة) فبيتبعت هو نفسه.
     """
     paths = list(image_path) if isinstance(image_path, (list, tuple)) else [image_path]
     text = item.get('post_text') or item.get('main_text') or ''
     image_urls = [upload_public(p) for p in paths]
     image_url = image_urls[0]
-    video_path = make_vertical_video(paths[0])
-    video_url = upload_public(video_path)
+    video_file = video_path or make_vertical_video(paths[0])
+    video_url = upload_public(video_file)
     targets = [
         ('facebook post', lambda: create_image_post('facebook', text, image_urls, mode=mode, due_at=due_at)),
         ('facebook reel', lambda: create_video_post('facebook', text, video_url, mode=mode, due_at=due_at)),
