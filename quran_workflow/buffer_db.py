@@ -163,8 +163,11 @@ def _post_result(result, label):
 
 
 def create_image_post(service, text, image_url, mode='addToQueue', due_at=None):
+    """image_url: رابط واحد، أو قائمة روابط لمنشور واحد بعدة صور (سحب)."""
     channel_id = CHANNELS[service]
-    fields = [f'channelId: "{channel_id}"', 'schedulingType: automatic', f'mode: {mode}', f'text: {json.dumps(text, ensure_ascii=False)}', f'assets: [{{image: {{url: {json.dumps(image_url)}, metadata: {{altText: "سبيل الرشاد"}}}}}}]']
+    urls = list(image_url) if isinstance(image_url, (list, tuple)) else [image_url]
+    assets = ', '.join('{image: {url: %s, metadata: {altText: "سبيل الرشاد"}}}' % json.dumps(u) for u in urls)
+    fields = [f'channelId: "{channel_id}"', 'schedulingType: automatic', f'mode: {mode}', f'text: {json.dumps(text, ensure_ascii=False)}', f'assets: [{assets}]']
     if due_at:
         fields.append(f'dueAt: "{due_at}"')
     if service == 'facebook':
@@ -179,7 +182,7 @@ def make_vertical_video(image_path):
     output = str(image_path).rsplit('.', 1)[0] + '_short.mp4'
     command = [
         'ffmpeg', '-y', '-loop', '1', '-i', str(image_path), '-t', '8',
-        '-vf', 'scale=1080:1350:force_original_aspect_ratio=decrease,pad=1080:1920:0:285:color=0x092d27,format=yuv420p',
+        '-vf', 'scale=1080:1350:force_original_aspect_ratio=decrease,pad=1080:1920:0:285:color=0x0b1f3a,format=yuv420p',
         '-r', '30', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output,
     ]
     try:
@@ -219,13 +222,19 @@ def publish_image_item(item, image_path, services, mode='addToQueue'):
 
 
 def publish_media_item(item, image_path, mode='addToQueue', due_at=None):
-    """ينشر على الأربع قنوات. لو قناة فشلت الباقي يكمل، والأخطاء ترجع مع النتيجة."""
-    text = item.get('main_text') or ''
-    image_url = upload_public(image_path)
-    video_path = make_vertical_video(image_path)
+    """ينشر على الأربع قنوات. لو قناة فشلت الباقي يكمل، والأخطاء ترجع مع النتيجة.
+
+    image_path: مسار واحد، أو قائمة مسارات (الفتوى: سؤال ثم جواب) فتبقى منشورًا واحدًا
+    بعدة صور تُسحب. الفيديو (ريلز/تيك توك/شورتس) بيتعمل من الكارت الأول.
+    """
+    paths = list(image_path) if isinstance(image_path, (list, tuple)) else [image_path]
+    text = item.get('post_text') or item.get('main_text') or ''
+    image_urls = [upload_public(p) for p in paths]
+    image_url = image_urls[0]
+    video_path = make_vertical_video(paths[0])
     video_url = upload_public(video_path)
     targets = [
-        ('facebook post', lambda: create_image_post('facebook', text, image_url, mode=mode, due_at=due_at)),
+        ('facebook post', lambda: create_image_post('facebook', text, image_urls, mode=mode, due_at=due_at)),
         ('facebook reel', lambda: create_video_post('facebook', text, video_url, mode=mode, due_at=due_at)),
         ('tiktok', lambda: create_video_post('tiktok', text, video_url, mode=mode, due_at=due_at)),
         ('youtube shorts', lambda: create_video_post('youtube', text, video_url, mode=mode, due_at=due_at)),
