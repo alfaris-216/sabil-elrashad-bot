@@ -72,22 +72,34 @@ def _scrim(frame):
 
 
 def _fit_lines(draw, text, sizes=(58, 54, 50, 46, 42, 38, 34, 30, 27)):
-    """أكبر مقاس يدخل النص في المساحة المتاحة."""
+    """أكبر مقاس يدخل النص في المساحة المتاحة، من غير كلمة يتيمة آخر سطر."""
+    fallback = None
     for size in sizes:
         font = F('bold', size)
         lines = wrap(draw, text, font, TEXT_W)
         step = int(size * 1.85)
         if len(lines) * step <= 1120:
-            return font, lines, step, size
+            if fallback is None:
+                fallback = (font, lines, step, size)
+            if len(lines) == 1 or measure(draw, lines[-1], font) >= 0.45 * TEXT_W:
+                return font, lines, step, size
+    if fallback is not None:
+        return fallback
     font = F('bold', sizes[-1])
     return font, wrap(draw, text, font, TEXT_W), int(sizes[-1] * 1.85), sizes[-1]
+
+
+def strip_ayah_number(text):
+    """يشيل رقم الآية اللي جاي في آخر النص القرآني (٢٥٥ مثلًا)."""
+    import re
+    return re.sub(r'[\u0660-\u0669\u06f0-\u06f9]+\s*$', '', text).strip()
 
 
 def build_frame(background, verse_text, caption, output):
     """إطار ثابت 1080x1920: خلفية + تعتيم + نص الآية + سطر السورة."""
     frame = _scrim(_cover(background))
     draw = ImageDraw.Draw(frame)
-    text = _safe(verse_text)
+    text = strip_ayah_number(_safe(verse_text))
     font, lines, step, size = _fit_lines(draw, text)
     total = len(lines) * step
     y = (H - total) // 2 - 40
