@@ -192,6 +192,15 @@ def send_photo(path, caption, markup=None):
     return _api_request('sendPhoto', data, files=[('photo', Path(path).name, payload, 'image/png')], timeout=120)
 
 
+def send_video(path, caption, markup=None):
+    """يبعت الفيديو للمعاينة بنفس أزرار الاعتماد بتاعة الكارت."""
+    payload = Path(path).read_bytes()
+    data = {'chat_id': str(ADMIN_CHAT_ID), 'caption': caption, 'supports_streaming': 'true'}
+    if markup:
+        data['reply_markup'] = json.dumps(markup, ensure_ascii=False)
+    return _api_request('sendVideo', data, files=[('video', Path(path).name, payload, 'video/mp4')], timeout=300)
+
+
 def home():
     return {'keyboard': [[{'text': '✨ محتوى جديد'}], [{'text': '⬆️ تحميل محتوى'}, {'text': '📤 نشر محتوى'}], [{'text': '⏰ المواعيد'}, {'text': '🗓 محتوى اليوم'}], [{'text': '📚 القاعدة'}, {'text': '⏳ للمراجعة'}]], 'resize_keyboard': True, 'is_persistent': True}
 
@@ -283,17 +292,54 @@ def card_paths(x, stem):
             render_card('qa', answer, evidence, x.get('source', ''), second, title='الجواب')]
 
 
+def verse_media(x, stem):
+    """الآية الطويلة: فيديو بخلفية صورة ونص وتلاوة، وكادر ثابت للمعاينة والنشر."""
+    import verse_video
+    ref = content_plan.posted_ref(x.get('source')) or ''
+    if not ref:
+        raise RuntimeError('تعذر تحديد رقم الآية من سطر المصدر: ' + str(x.get('source')))
+    caption = re.sub(r'^.*?،\s*(سورة\s)', r'\1', str(x.get('source') or '')).strip() or 'القرآن الكريم'
+    stem = Path(str(stem))
+    video_path = stem.with_name(stem.stem + '.mp4')
+    frame_path = stem.with_name(stem.stem + '-frame.png')
+    audio_path = stem.with_name(stem.stem + '-audio.mp3')
+    try:
+        verse_video.verse_audio(ref, audio_path)
+        meta = verse_video.build_video(verse_video.pick_background(ref), x.get('main_text', ''), caption, audio_path, video_path, frame_path)
+        log('video ready:', ref, meta.get('duration'), meta.get('size'))
+    finally:
+        cleanup_file(audio_path)
+    return [frame_path], video_path
+
+
+def media_for(x, stem):
+    """ميديا العنصر: (مسارات الكادر، مسار الفيديو أو None).
+
+    آية القرآن اللي طولها ٢٠٠ حرف أو أكتر تخرج فيديو من verse_video، وغيرها كارت.
+    """
+    if x.get('kind') == 'quran' and (x.get('format') or 'card') == 'video':
+        return verse_media(x, stem)
+    return card_paths(x, stem), None
+
+
 def send_preview(x):
     stem = ROOT / f'preview_{int(time.time())}.png'
-    paths = []
+    paths, video = [], None
     try:
         try:
-            paths = card_paths(x, stem)
+            paths, video = media_for(x, stem)
         except Exception as exc:
             log('render error:', repr(exc))
             send('تعذر رسم الكادر: ' + str(exc)[:300], cancel('upload'))
             return
         markup = {'inline_keyboard': [[{'text': '✅ اعتماد وحفظ', 'callback_data': 'upload_save'}, {'text': '✏️ تعديل', 'callback_data': 'upload_edit'}]] + inline_footer('upload')}
+        if video:
+            try:
+                send_video(video, 'معاينة الفيديو الذي سيُنشر. راجع النص والتلاوة قبل الحفظ.', markup)
+            except Exception as exc:
+                log('send video error:', repr(exc))
+                send('تعذر إرسال الفيديو: ' + str(exc)[:300] + '\n\nالنص:\n' + summary(x), markup)
+            return
         caption = 'معاينة الكادر الذي سيُنشر. راجع النص كاملًا قبل الحفظ.'
         if len(paths) > 1:
             caption = f'معاينة {len(paths)} كروت تُسحب بالترتيب. راجع النص كاملًا قبل الحفظ.'
@@ -306,7 +352,7 @@ def send_preview(x):
                 send('تعذر إرسال المعاينة كصورة: ' + str(exc)[:300] + '\n\nالنص:\n' + summary(x), markup)
                 break
     finally:
-        for path in paths:
+        for path in paths + ([video] if video else []):
             cleanup_file(path)
 
 
@@ -589,15 +635,15 @@ def process_callback(u):
         due_at = None
         if a == 'publish_next' and x.get('scheduled_date') and x.get('publish_time'):
             due_at = f'{str(x.get("scheduled_date"))[:10]}T{x.get("publish_time")}:00'
-        paths = []
+        paths, video = [], None
         try:
-            paths = card_paths(x, output)
+            paths, video = media_for(x, output)
             post_item = dict(x)
             post_item['post_text'] = post_text(x)
-            _, _, results, errors = publish_media_item(post_item, paths, mode=mode, due_at=due_at)
+            _, _, results, errors = publish_media_item(post_item, paths, mode=mode, due_at=due_at, video_path=video)
             if mode == 'customScheduled' and errors and not results:
                 log('customScheduled failed, retrying addToQueue:', errors)
-                _, _, results, errors = publish_media_item(x, output, mode='addToQueue')
+                _, _, results, errors = publish_media_item(x, paths, mode='addToQueue', video_path=video)
                 send('ملاحظة: Buffer رفض الموعد المحدد، فاتحط في أول مكان فاضي في الطابور.', home())
             ok = [r['service'] for r in results if r.get('post')]
             if ok:
@@ -611,7 +657,7 @@ def process_callback(u):
             log('publish error', repr(e))
             send('❌ لم يتم النشر؛ Buffer لم يؤكد العملية:\n' + str(e)[:400], home())
         finally:
-            for path in paths:
+            for path in paths + ([video] if video else []):
                 cleanup_file(path)
             cleanup_file(str(output).rsplit('.', 1)[0] + '_short.mp4')
         return
