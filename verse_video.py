@@ -120,28 +120,40 @@ def pick_background(ref=''):
     return str(out)
 
 
-def build_frame(background, verse_text, caption, output):
-    """إطار ثابت 1080x1920: خلفية + تعتيم + نص الآية + سطر السورة."""
+def build_frame(background, verse_text, caption, output, glossary=None):
+    """إطار ثابت 1080x1920: خلفية + تعتيم + نص الآية + معاني الكلمات + سطر السورة."""
     frame = _scrim(_cover(background))
     draw = ImageDraw.Draw(frame)
     text = strip_ayah_number(_safe(verse_text))
     font, lines, step, size = _fit_lines(draw, text)
+    gl_lines = []
+    gfont = F('body', 34)
+    if glossary:
+        for row in _safe(glossary).split('\n'):
+            row = row.strip()
+            if row:
+                gl_lines.extend(wrap(draw, row, gfont, TEXT_W))
     total = len(lines) * step
-    y = (H - total) // 2 - 40
+    y = (H - total) // 2 - (120 if gl_lines else 40)
     for line in lines:
         rtl(draw, line, font, (W // 2, y), IVORY, 'ma')
         y += step
+    if gl_lines:
+        y += 30
+        for line in gl_lines:
+            rtl(draw, line, gfont, (W // 2, y), IVORY, 'ma')
+            y += 52
     if caption:
         rtl(draw, _safe(caption), F('body', 34), (W // 2, y + 30), GOLD, 'ma')
     frame.save(output, quality=95)
-    return {'font_size': size, 'lines': len(lines)}
+    return {'font_size': size, 'lines': len(lines), 'glossary_lines': len(gl_lines)}
 
 
-def build_video(background, verse_text, caption, audio_path, output, frame_path=None):
+def build_video(background, verse_text, caption, audio_path, output, frame_path=None, glossary=None):
     """الفيديو النهائي: 1080x1920، 30fps، H.264 + AAC، طوله طول التلاوة + ثبات."""
     ffmpeg = ffmpeg_path()
     frame_path = frame_path or str(Path(tempfile.gettempdir()) / 'verse_frame.png')
-    meta = build_frame(background, verse_text, caption, frame_path)
+    meta = build_frame(background, verse_text, caption, frame_path, glossary=glossary)
     probe = subprocess.run([ffmpeg.replace('ffmpeg', 'ffprobe'), '-v', 'error', '-show_entries',
                             'format=duration', '-of', 'csv=p=0', str(audio_path)],
                            capture_output=True, text=True, timeout=60)
