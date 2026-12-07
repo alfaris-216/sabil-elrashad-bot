@@ -41,6 +41,14 @@ AYAH_MAX, AYAH_MIN = 50, 44
 TAFSIR_MAX, TAFSIR_MIN = 31, 28
 ORDINALS = ('الأول', 'الثاني', 'الثالث', 'الرابع')
 
+# لكل قسم شكل لوحته وعنوانه. القرآن زي ما هو بالحرف؛ الحديث والفتوى بياخدوا مقاسات
+# أوسع للنص لأن متن الحديث والسؤال أطول من آية واحدة.
+PROFILES = {
+    'quran': dict(heading='تفسير السعدي', a=(AYAH_MAX, AYAH_MIN), t=(TAFSIR_MAX, TAFSIR_MIN)),
+    'hadith': dict(heading='شرح الحديث', a=(34, 24), t=(28, 24)),
+    'qa': dict(heading='الجواب', a=(38, 26), t=(28, 24)),
+}
+
 EMBLEM_TOP = 44
 EMBLEM_SIZE = 280
 PANEL_W = 900
@@ -154,14 +162,14 @@ def draw_icons(img, cy=ICONS_CY, gap=ICON_GAP):
 
 # ---------------------------------------------------------------- layout
 
-def _panel_height(n_ayah, a_size):
-    return n_ayah * int(a_size * 1.72) + SURAH_LINE + 2 * PANEL_PAD_V
+def _panel_height(n_ayah, a_size, caption=True):
+    return n_ayah * int(a_size * 1.72) + (SURAH_LINE if caption else 0) + 2 * PANEL_PAD_V
 
 
-def _layout(d, ayah, mark, tafsir, a_size, t_size, emblem=True):
+def _layout(d, ayah, mark, tafsir, a_size, t_size, emblem=True, caption=''):
     lh_a = int(a_size * 1.72)
     panel_top = EMBLEM_TOP + EMBLEM_SIZE + 24 if emblem else 120
-    panel_h = _panel_height(len(wrap(d, (ayah + ' ' + mark).strip(), F('bold', a_size), PANEL_W - 2 * PANEL_PAD_H)), a_size)
+    panel_h = _panel_height(len(wrap(d, (ayah + ' ' + mark).strip(), F('bold', a_size), PANEL_W - 2 * PANEL_PAD_H)), a_size, bool(caption))
     panel_bot = panel_top + panel_h
     head_top = panel_bot + 32
     rule_y = head_top + 50
@@ -174,11 +182,12 @@ def _layout(d, ayah, mark, tafsir, a_size, t_size, emblem=True):
                 fits=need <= (TAFSIR_BOTTOM - tafsir_top), a_size=a_size, t_size=t_size, lh_a=lh_a)
 
 
-def fit(d, ayah, mark, tafsir, emblem=True):
+def fit(d, ayah, mark, tafsir, emblem=True, caption='', a_range=(AYAH_MAX, AYAH_MIN),
+        t_range=(TAFSIR_MAX, TAFSIR_MIN)):
     """أكبر توليفة تدخل الكارت، أو None لو احتاج تقسيمًا."""
-    for t_size in range(TAFSIR_MAX, TAFSIR_MIN - 1, -1):
-        for a_size in range(AYAH_MAX, AYAH_MIN - 1, -2):
-            lay = _layout(d, ayah, mark, tafsir, a_size, t_size, emblem)
+    for t_size in range(t_range[0], t_range[1] - 1, -1):
+        for a_size in range(a_range[0], a_range[1] - 1, -2):
+            lay = _layout(d, ayah, mark, tafsir, a_size, t_size, emblem, caption)
             if lay['fits']:
                 return lay
     return None
@@ -198,10 +207,29 @@ def _split_two(text):
     return text[:pos].strip(), text[pos:].strip()
 
 
-def paginate(d, ayah, mark, tafsir, emblem=True):
-    lay = fit(d, ayah, mark, tafsir, emblem)
+def paginate(d, ayah, mark, tafsir, emblem=True, caption='', a_range=(AYAH_MAX, AYAH_MIN),
+             t_range=(TAFSIR_MAX, TAFSIR_MIN)):
+    lay = fit(d, ayah, mark, tafsir, emblem, caption, a_range, t_range)
     if lay:
-        return [(tafsir, lay)]
+        return [(tafsir if tafsir.strip() else ayah, lay)]
+    if not tafsir.strip():
+        # نص طويل في اللوحة نفسها (حديث أو سؤال): نقسّم اللوحة على كروت
+        parts = [ayah]
+        while len(parts) < 4:
+            grown = []
+            for p in parts:
+                grown.extend(_split_two(p) if len(p) > 120 else [p])
+            parts = grown
+            pages = []
+            for p in parts:
+                lay = fit(d, p, mark, '', emblem, caption, a_range, t_range)
+                if not lay:
+                    break
+                pages.append((p, lay))
+            if len(pages) == len(parts):
+                return [(t, lay) for t, lay in pages]
+        lay = _layout(d, parts[0], mark, '', a_range[1], t_range[1], emblem, caption)
+        return [(p, lay) for p in parts]
     parts = [tafsir]
     while len(parts) < 4:
         grown = []
@@ -210,19 +238,20 @@ def paginate(d, ayah, mark, tafsir, emblem=True):
         parts = grown
         pages = []
         for p in parts:
-            lay = fit(d, ayah, mark, p, emblem)
+            lay = fit(d, ayah, mark, p, emblem, caption, a_range, t_range)
             if not lay:
                 break
             pages.append((p, lay))
         if len(pages) == len(parts):
             return pages
-    lay = _layout(d, ayah, mark, parts[0], AYAH_MIN, TAFSIR_MIN, emblem)
+    lay = _layout(d, ayah, mark, parts[0], a_range[1], t_range[1], emblem, caption)
     return [(p, lay) for p in parts]
 
 
 # ---------------------------------------------------------------- render
 
-def _draw_page(ayah, mark, text, lay, surah, out, pal='navy', part=None, parts=1, emblem=True):
+def _draw_page(ayah, mark, text, lay, surah, out, pal='navy', part=None, parts=1, emblem=True,
+               heading='تفسير السعدي'):
     p = PALETTES[pal]
     img = Image.new('RGB', (W, H), p['bg'])
     d = ImageDraw.Draw(img)
@@ -248,13 +277,14 @@ def _draw_page(ayah, mark, text, lay, surah, out, pal='navy', part=None, parts=1
 
     # اسم السورة داخل اللوحة تحت الآية، ورقم الجزء يسارًا عند التقسيم
     sur_y = lay['panel_top'] + lay['panel_h'] - PANEL_PAD_V - SURAH_LINE + 6
-    rtl(d, f'سورة {surah}', F('body', SURAH_SIZE), (box_x0 + PANEL_W - PANEL_PAD_H, sur_y), p['surah'], 'ra')
+    if surah:
+        rtl(d, surah, F('body', SURAH_SIZE), (box_x0 + PANEL_W - PANEL_PAD_H, sur_y), p['surah'], 'ra')
     if parts > 1 and part is not None:
         rtl(d, f'الجزء {ORDINALS[part]}', F('body', SURAH_SIZE),
             (box_x0 + PANEL_PAD_H, sur_y), p['surah'], 'la')
 
     # عنوان التفسير
-    rtl(d, 'تفسير السعدي', F('title', 40), (TEXT_R, lay['head_top']), p['accent'], 'ra')
+    rtl(d, heading, F('title', 40), (TEXT_R, lay['head_top']), p['accent'], 'ra')
     d.line((TEXT_L, lay['rule_y'], TEXT_R, lay['rule_y']), fill=p['inner'], width=1)
 
     ft = F('body', lay['t_size'])
@@ -272,24 +302,34 @@ def _draw_page(ayah, mark, text, lay, surah, out, pal='navy', part=None, parts=1
 def render_card_pages(kind, text, explanation='', source='', output=None, title=None,
                       ayah_no=None, palette='navy'):
     """يرسم الكارت (أو كروت) ويرجّع قائمة المسارات."""
+    prof = PROFILES.get(kind) or PROFILES['qa']
+    heading = title or prof['heading']
     ayah = _safe(text)
     tafsir = _safe(explanation)
-    surah = _safe(source) or 'فاطر'
-    if ayah_no is not None:
-        ayah = re.sub(r'\s*[\u0660-\u0669]+\s*$', '', ayah).strip()
-        mark = '﴿' + arabic_num(ayah_no) + '﴾'
+    caption = _safe(source)
+    if kind == 'quran':
+        found = re.search(r'\u0633\u0648\u0631\u0629\s+([^\s\u060c,]+)', caption)
+        surah = found.group(1) if found else (caption or '\u0641\u0627\u0637\u0631')
+        if ayah_no is not None:
+            ayah = re.sub(r'\s*[\u0660-\u0669]+\s*$', '', ayah).strip()
+            mark = '\ufd3f' + arabic_num(ayah_no) + '\ufd3e'
+        else:
+            ayah, mark = split_ayah(ayah)
+        caption = surah if surah.startswith('\u0633\u0648\u0631\u0629') else ('\u0633\u0648\u0631\u0629 ' + surah)
     else:
-        ayah, mark = split_ayah(ayah)
+        mark = ''
 
     probe = ImageDraw.Draw(Image.new('RGB', (W, H), PALETTES[palette]['bg']))
     emblem = EMBLEM.is_file()
-    pages = paginate(probe, ayah, mark, tafsir, emblem)
+    pages = paginate(probe, ayah, mark, tafsir, emblem, caption, prof['a'], prof['t'])
 
     stem = Path(output or (ROOT / 'generated_card.png'))
     out_paths = []
     for i, (chunk, lay) in enumerate(pages):
         path = stem if i == 0 else stem.with_name(f'{stem.stem}-{i + 1}{stem.suffix}')
-        _draw_page(ayah, mark, chunk, lay, surah, path, palette, part=i, parts=len(pages), emblem=emblem)
+        panel_text = ayah if tafsir.strip() else chunk
+        _draw_page(panel_text, mark, chunk, lay, caption, path, palette, part=i, parts=len(pages),
+                   emblem=emblem, heading=heading)
         out_paths.append(str(path))
     return out_paths
 
