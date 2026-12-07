@@ -50,8 +50,9 @@ for stream in (sys.stdout, sys.stderr):
 
 from quran_workflow.content_extract import extract
 from quran_workflow.airtable_db import create_item, list_items, update_status
+import content_plan
 from quran_workflow.buffer_db import publish_media_item
-from render_card import render_card
+from render_card import render_card, render_card_pages
 import auto_content
 
 STATE = ROOT / 'bot_state.json'
@@ -249,23 +250,64 @@ def summary(x):
     return f"القسم: {kind_name(x.get('kind'))}\n\n{x.get('main_text','')}\n\nالشرح: {x.get('explanation') or 'غير موجود'}\n\nالمصدر: {x.get('source') or 'غير محدد'}\n\nالموعد التالي: {x.get('scheduled_date') or 'غير محدد'} — {x.get('publish_time') or ''}"
 
 
+def split_qa(x):
+    """يفصل الجواب عن الدليل (محفوظين في نفس حقل الشرح) عشان يبقوا كروت تُسحب."""
+    answer = str(x.get('explanation') or '')
+    evidence = ''
+    if 'الدليل:' in answer:
+        answer, evidence = answer.split('الدليل:', 1)
+        evidence = 'الدليل:' + evidence
+    return str(x.get('main_text') or ''), answer.strip(), evidence.strip()
+
+
+def post_text(x):
+    """نص المنشور على المنصات: للفتوى السؤال والجواب والدليل والمصدر."""
+    if x.get('kind') != 'qa':
+        return x.get('main_text') or ''
+    question, answer, evidence = split_qa(x)
+    parts = [question, answer, evidence, x.get('source') or '']
+    return '\n\n'.join(p for p in parts if p)
+
+
+def card_paths(x, stem):
+    """كروت العنصر بالترتيب: كارت واحد للقرآن والحديث (أو أجزاء لو النص طال)،
+    وللفتوى كارت سؤال وكارت جواب يُسحبان."""
+    kind = x.get('kind', 'qa')
+    stem = Path(str(stem))
+    if kind != 'qa':
+        return render_card_pages(kind, x.get('main_text', ''), x.get('explanation', ''), x.get('source', ''), stem)
+    question, answer, evidence = split_qa(x)
+    first = stem.with_name(stem.stem + '-1.png')
+    second = stem.with_name(stem.stem + '-2.png')
+    return [render_card('qa', question, 'الجواب في الكادر التالي', '', first, title='السؤال'),
+            render_card('qa', answer, evidence, x.get('source', ''), second, title='الجواب')]
+
+
 def send_preview(x):
-    output = ROOT / f'preview_{int(time.time())}.png'
+    stem = ROOT / f'preview_{int(time.time())}.png'
+    paths = []
     try:
         try:
-            render_card(x.get('kind', 'qa'), x.get('main_text', ''), x.get('explanation', ''), x.get('source', ''), output)
+            paths = card_paths(x, stem)
         except Exception as exc:
             log('render error:', repr(exc))
             send('تعذر رسم الكادر: ' + str(exc)[:300], cancel('upload'))
             return
         markup = {'inline_keyboard': [[{'text': '✅ اعتماد وحفظ', 'callback_data': 'upload_save'}, {'text': '✏️ تعديل', 'callback_data': 'upload_edit'}]] + inline_footer('upload')}
-        try:
-            send_photo(output, 'معاينة الكادر الذي سيُنشر. راجع النص كاملًا قبل الحفظ.', markup)
-        except Exception as exc:
-            log('send photo error:', repr(exc))
-            send('تعذر إرسال المعاينة كصورة: ' + str(exc)[:300] + '\n\nالنص:\n' + summary(x), markup)
+        caption = 'معاينة الكادر الذي سيُنشر. راجع النص كاملًا قبل الحفظ.'
+        if len(paths) > 1:
+            caption = f'معاينة {len(paths)} كروت تُسحب بالترتيب. راجع النص كاملًا قبل الحفظ.'
+        for index, path in enumerate(paths):
+            last = index == len(paths) - 1
+            try:
+                send_photo(path, caption if last else ' ', markup if last else None)
+            except Exception as exc:
+                log('send photo error:', repr(exc))
+                send('تعذر إرسال المعاينة كصورة: ' + str(exc)[:300] + '\n\nالنص:\n' + summary(x), markup)
+                break
     finally:
-        cleanup_file(output)
+        for path in paths:
+            cleanup_file(path)
 
 
 def database_menu():
@@ -547,9 +589,12 @@ def process_callback(u):
         due_at = None
         if a == 'publish_next' and x.get('scheduled_date') and x.get('publish_time'):
             due_at = f'{str(x.get("scheduled_date"))[:10]}T{x.get("publish_time")}:00'
+        paths = []
         try:
-            render_card(x.get('kind', 'qa'), x.get('main_text', ''), x.get('explanation', ''), x.get('source', ''), output)
-            _, _, results, errors = publish_media_item(x, output, mode=mode, due_at=due_at)
+            paths = card_paths(x, output)
+            post_item = dict(x)
+            post_item['post_text'] = post_text(x)
+            _, _, results, errors = publish_media_item(post_item, paths, mode=mode, due_at=due_at)
             if mode == 'customScheduled' and errors and not results:
                 log('customScheduled failed, retrying addToQueue:', errors)
                 _, _, results, errors = publish_media_item(x, output, mode='addToQueue')
@@ -566,7 +611,8 @@ def process_callback(u):
             log('publish error', repr(e))
             send('❌ لم يتم النشر؛ Buffer لم يؤكد العملية:\n' + str(e)[:400], home())
         finally:
-            cleanup_file(output)
+            for path in paths:
+                cleanup_file(path)
             cleanup_file(str(output).rsplit('.', 1)[0] + '_short.mp4')
         return
 
@@ -597,11 +643,17 @@ DEFAULT_SLOTS = [{'time': '09:00', 'kind': 'quran'}, {'time': '20:00', 'kind': '
 
 def auto_generate_for(kind):
     try:
-        avoid = [x.get('main_text') for x in list_items(kind)]
+        items = list_items(kind)
+        avoid = [x.get('main_text') for x in items]
     except Exception:
-        avoid = []
+        items, avoid = [], []
     try:
-        item = auto_content.generate(kind, avoid=avoid)
+        item = content_plan.generate(kind, items=items, avoid=avoid)
+        if kind == 'qa':
+            answer = item.get('answer') or ''
+            if item.get('evidence'):
+                answer = answer + '\nالدليل: ' + item['evidence']
+            item['explanation'] = answer
     except Exception as exc:
         log('auto generate error:', repr(exc))
         send('⚠️ تعذر توليد محتوى ' + kind_name(kind) + ':\n' + str(exc)[:300], home())
