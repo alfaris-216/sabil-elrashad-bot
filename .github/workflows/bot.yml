@@ -9,12 +9,19 @@ concurrency:
   group: sabil-bot
   cancel-in-progress: false
 
+permissions:
+  contents: write
+
 jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
+      - name: Git identity for card commits
+        run: |
+          git config user.name "sabil-bot"
+          git config user.email "sabil-bot@users.noreply.github.com"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
