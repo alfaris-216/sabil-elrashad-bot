@@ -196,6 +196,7 @@ import json
 import os
 import re
 import urllib.request
+from pathlib import Path
 
 TOTAL_VERSES = sum(n for _, n in QURAN_INDEX)
 NAME_TO_NO = {name: i for i, (name, _) in enumerate(QURAN_INDEX, 1)}
@@ -353,17 +354,58 @@ def quran_item(surah, ayah):
             'ref': key, 'surah': surah, 'ayah': ayah, 'surah_name': name}
 
 
-def next_quran(items=None):
-    """الآية اللي بعد آخر آية معتمدة، بالترتيب من أول المصحف."""
-    start = quran_next(items)['index']
+ROOT = Path(__file__).resolve().parent
+VERSE_PLAN_FILE = ROOT / 'content' / 'quran_verses.json'
+
+
+def verse_plan():
+    """قائمة الآيات المختارة (معناها تام لوحده) من ملف البيانات في الريبو."""
+    with open(VERSE_PLAN_FILE, encoding='utf-8') as handle:
+        return json.load(handle)
+
+
+def posted_ref(source):
+    """يحوّل سطر المصدر «تفسير السعدي، سورة البقرة، الآية ١٥٢» إلى 2:152."""
+    text = str(source or '')
+    found = re.search(r'سورة\s+([^\s،,]+)', text)
+    ayah = re.search(r'الآية\s*([٠-٩0-9]+)', text)
+    if not found or not ayah:
+        return None
+    surah = NAME_TO_NO.get(found.group(1))
+    if not surah:
+        return None
+    return f'{surah}:{to_int(ayah.group(1))}'
+
+
+def quran_next(items=None, fmt='card'):
+    """أول آية في القائمة لسه مااتنشرتش، بالترتيب.
+
+    fmt='card' للكروت (الآيات القصيرة)، و'video' للآيات الطويلة اللي بتخرج فيديو.
+    """
+    plan = verse_plan()
+    entries = [e for e in plan.get('verses', []) if not fmt or e.get('format') == fmt]
+    if not entries:
+        raise RuntimeError(f'مفيش آيات بنوع {fmt} في {VERSE_PLAN_FILE.name}')
+    posted = {posted_ref(item.get('source')) for item in (items or [])}
+    for entry in entries:
+        if entry.get('ref') not in posted:
+            return entry
+    return entries[0]
+
+
+def next_quran(items=None, fmt='card'):
+    """الآية التالية من القائمة + تفسير السعدي بتاعها."""
+    entry = quran_next(items, fmt)
+    surah, ayah = entry['ref'].split(':')
     last_error = None
-    for step in range(MAX_TRIES):
-        position = quran_at(start + step)
+    for _ in range(3):
         try:
-            return quran_item(position['surah'], position['ayah'])
-        except Exception as exc:   # تفسير قصير أو الخدمة وقعت: نكمّل اللي بعدها
+            item = quran_item(int(surah), int(ayah))
+            item['format'] = entry.get('format', fmt)
+            return item
+        except Exception as exc:   # الخدمة وقعت: نحاول تاني
             last_error = exc
-    raise RuntimeError(f'تعذر جلب آية من quran.com: {last_error}')
+    raise RuntimeError(f'تعذر جلب الآية {entry["ref"]} من quran.com: {last_error}')
 
 
 def next_hadith(items=None):
@@ -456,7 +498,7 @@ def qa_set(avoid=None, model=None):
 def generate(kind, items=None, avoid=None, model=None):
     """محتوى جديد جاهز للمعاينة: قرآن وحديث من المصدر المرتّب، والفتوى طقم."""
     if kind == 'quran':
-        return next_quran(items)
+        return next_quran(items, fmt='card')
     if kind == 'hadith':
         item = next_hadith(items)
         item['explanation'] = hadith_explanation(item.get('main_text'), model=model)
